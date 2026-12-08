@@ -6,9 +6,10 @@ import Product from '../models/Product.js';
  */
 export const getProducts = async (req, res) => {
     try {
-        const { q, category, brand, company, sort, onSale, isBestPrice, hasQuantityOffers, page = 1, limit = 10 } = req.query;
+        const { q, category, brand, company, sort, onSale, page = 1, limit = 10 } = req.query;
 
-        const query = { stock: { $gt: 0 } };
+        // visible: {$ne: false} keeps legacy docs (no field) visible — ERP flag controls hiding
+        const query = { stock: { $gt: 0 }, visible: { $ne: false } };
 
         if (q) {
             query.$or = [
@@ -33,14 +34,6 @@ export const getProducts = async (req, res) => {
         if (onSale === 'true') {
             query.originalPrice = { $ne: null };
             query.$expr = { $gt: ['$originalPrice', '$price'] };
-        }
-
-        if (isBestPrice === 'true') {
-            query.isBestPrice = true;
-        }
-
-        if (hasQuantityOffers === 'true') {
-            query['quantityTiers.0'] = { $exists: true };
         }
 
         const sortOptions = {
@@ -89,7 +82,7 @@ export const getProducts = async (req, res) => {
  */
 export const getProductById = async (req, res) => {
     try {
-        const product = await Product.findOne({ _id: req.params.id, stock: { $gt: 0 } })
+        const product = await Product.findOne({ _id: req.params.id, stock: { $gt: 0 }, visible: { $ne: false } })
             .populate('categories', 'name slug image')
             .populate('brand', 'name logo')
             .populate('company', 'name logo');

@@ -1,14 +1,18 @@
 import { z } from 'zod';
 
+// ERP bridge sync — strict: only ERP-owned fields accepted, anything else rejected.
+// NOTE (zod v4): z.record with one argument throws at build time — do not reintroduce.
 export const productSyncSchema = z.object({
-    body: z.array(z.object({
-        local_id: z.string().min(1),
-        name: z.string().min(1),
-        price: z.number().min(0),
-        stock: z.number().int().min(0),
-        category: z.string().min(1),
-        metadata: z.record(z.any()).optional()
-    })).min(1)
+    body: z.object({
+        upserts: z.array(z.strictObject({
+            local_id: z.string().min(1),
+            name: z.string().min(1),
+            price: z.number().min(0),
+            stock: z.number().int().min(0),
+            visible: z.boolean().optional()
+        })).max(5000).default([]),
+        hide: z.array(z.string().min(1)).max(5000).default([])
+    }).strict()
 });
 
 export const createOrderSchema = z.object({
