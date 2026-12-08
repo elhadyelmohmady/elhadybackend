@@ -1,0 +1,146 @@
+name: Backend CI/CD
+
+# Pull requests: install, syntax-check and boot the API against a throwaway MongoDB.
+# Push to main: the same checks, then deploy to the VPS with automatic rollback
+# if the API doesn't come back healthy.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: backend-${{ github.ref }}
+  cancel-in-progress: false # never cancel a deploy half-way
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      mongo:
+        image: mongo:7
+        ports: ["27017:27017"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20 # same major version as the server
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Syntax check
+        run: |
+          find src -name '*.js' -not -path 'src/assets/*' -print0 | xargs -0 -n1 node --check
+          echo "All source files parse."
+
+      - name: Boot the API and hit it
+        env:
+          PORT: 5151
+          NODE_ENV: test
+          MONGODB_URI: mongodb://127.0.0.1:27017/ci_db
+          JWT_SECRET: ci-only-secret
+          ADMIN_COOKIE_SECRET: ci-only-cookie-secret-0123456789abcdef
+          ADMIN_USERNAME: ci
+          ADMIN_PASSWORD: ci
+          SYNC_API_KEY: ci
+        run: |
+          node src/server.js > server.log 2>&1 &
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5151/api/app/status || true)
+            [ "$code" = "200" ] && break
+            sleep 2
+          done
+          echo "/api/app/status -> $code"
+          if [ "$code" != "200" ]; then cat server.log; exit 1; fi
+          for p in /api/ads /api/ads/popup '/api/products?limit=1'; do
+            c=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:5151$p")
+            echo "$p -> $c"
+            [ "$c" = "200" ] || { cat server.log; exit 1; }
+          done
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    env:
+      APP_DIR: /home/deploy/elhadyBackend
+      PM2_APP: backend
+      HEALTH_URL: http://127.0.0.1:5151/api/app/status
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          for v in DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS DEPLOY_HOST; do
+            [ -n "${!v}" ] || { echo "::error::Secret $v is missing"; exit 1; }
+          done
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host server
+            HostName $DEPLOY_HOST
+            User deploy
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+          EOF
+
+      - name: Back up the running code
+        run: |
+          ssh server "set -e
+            mkdir -p ~/releases
+            rm -rf ~/releases/previous
+            rsync -a --exclude node_modules --exclude src/assets --exclude .git '$APP_DIR/' ~/releases/previous/
+            echo 'Backed up current code to ~/releases/previous'"
+
+      - name: Upload new code
+        # Never touches uploaded images, secrets, git metadata or installed packages.
+        run: |
+          rsync -az --delete \
+            --exclude '.git/' \
+            --exclude '.github/' \
+            --exclude 'node_modules/' \
+            --exclude 'src/assets/' \
+            --exclude '.adminjs/' \
+            --exclude '.env' \
+            --exclude 'serviceAccountKey.json' \
+            --exclude '*.log' \
+            ./ "server:$APP_DIR/"
+
+      - name: Install, restart and health-check (rolls back on failure)
+        run: |
+          ssh server "set -u
+            cd '$APP_DIR'
+            healthy() {
+              for i in \$(seq 1 20); do
+                [ \"\$(curl -s -o /dev/null -w '%{http_code}' '$HEALTH_URL')\" = 200 ] && return 0
+                sleep 3
+              done
+              return 1
+            }
+            if npm install --omit=dev --no-audit --no-fund \
+               && pm2 restart '$PM2_APP' --update-env \
+               && healthy; then
+              pm2 save >/dev/null
+              echo 'Deploy OK: API is healthy.'
+              exit 0
+            fi
+            echo '::error::New version is not healthy. Rolling back.'
+            rsync -a ~/releases/previous/ '$APP_DIR/'
+            npm install --omit=dev --no-audit --no-fund
+            pm2 restart '$PM2_APP' --update-env
+            healthy && echo 'Rolled back: previous version is running.' || echo '::error::Rollback is not healthy either. Check the server now.'
+            pm2 logs '$PM2_APP' --lines 40 --nostream
+            exit 1"
