@@ -34,6 +34,23 @@ const userSchema = new mongoose.Schema({
         unique: true,
         trim: true
     },
+    // Shop info: required at sign-up (enforced in createUser). Older accounts
+    // may still be empty — the app asks them to fill it in on launch.
+    shopName: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    shopAddress: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    // Optional pin on the map for the shop
+    shopLocation: {
+        lat: { type: Number, default: null },
+        lng: { type: Number, default: null }
+    },
     isActive: {
         type: Boolean,
         default: true

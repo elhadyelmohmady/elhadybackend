@@ -1,5 +1,5 @@
 import Coupon from '../models/Coupon.js';
-import Product from '../models/Product.js';
+import Product, { priceForQuantity } from '../models/Product.js';
 
 /**
  * Validate a coupon code for the current user and cart
@@ -40,7 +40,7 @@ export const validateCoupon = async (req, res) => {
 
             validatedItems = items.map(item => {
                 const prod = productMap.get(item.product?.toString());
-                const price = prod ? prod.price : (item.price || 0);
+                const price = prod ? priceForQuantity(prod, item.quantity) : (item.price || 0);
                 return { product: item.product, quantity: item.quantity, price };
             });
             subtotal = validatedItems.reduce((sum, i) => sum + i.price * i.quantity, 0);

@@ -2,6 +2,23 @@ import User from '../models/User.js';
 import Product from '../models/Product.js';
 import bcrypt from 'bcryptjs';
 
+// Returns { lat, lng } when both are valid numbers, else null
+const parseShopLocation = (loc) => {
+    if (!loc || typeof loc !== 'object') return null;
+    const lat = Number(loc.lat);
+    const lng = Number(loc.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+    return { lat, lng };
+};
+
+const shopFields = (user) => ({
+    shopName: user.shopName || '',
+    shopAddress: user.shopAddress || '',
+    shopLocation: user.shopLocation && user.shopLocation.lat != null ? user.shopLocation : null,
+    needsShopInfo: !user.shopName || !user.shopAddress
+});
+
 // @desc    Get user profile
 // @route   GET /api/users/profile
 // @access  Private (authenticated user)
@@ -21,6 +38,7 @@ export const getUserProfile = async (req, res) => {
             fullName: user.fullName,
             phoneNumber: user.phoneNumber,
             profilePhoto: user.profilePhoto,
+            ...shopFields(user),
             isActive: user.isActive,
             createdAt: user.createdAt
         });
@@ -48,6 +66,24 @@ export const updateUserProfile = async (req, res) => {
         if (lastName !== undefined) user.lastName = lastName;
         if (fullName !== undefined) user.fullName = fullName;
 
+        // Shop info: may be updated, but never cleared to empty
+        const { shopName, shopAddress, shopLocation } = req.body;
+        if (shopName !== undefined) {
+            if (typeof shopName !== 'string' || !shopName.trim()) {
+                return res.status(400).json({ message: 'اسم المحل مطلوب' });
+            }
+            user.shopName = shopName.trim();
+        }
+        if (shopAddress !== undefined) {
+            if (typeof shopAddress !== 'string' || !shopAddress.trim()) {
+                return res.status(400).json({ message: 'عنوان المحل مطلوب' });
+            }
+            user.shopAddress = shopAddress.trim();
+        }
+        if (shopLocation !== undefined) {
+            user.shopLocation = parseShopLocation(shopLocation) || { lat: null, lng: null };
+        }
+
         // Update profile photo if provided
         if (req.body.profilePhoto !== undefined) {
             user.profilePhoto = req.body.profilePhoto;
@@ -63,6 +99,7 @@ export const updateUserProfile = async (req, res) => {
             fullName: updatedUser.fullName,
             phoneNumber: updatedUser.phoneNumber,
             profilePhoto: updatedUser.profilePhoto,
+            ...shopFields(updatedUser),
             isActive: updatedUser.isActive
         });
     } catch (error) {
@@ -110,7 +147,14 @@ export const changePassword = async (req, res) => {
 // @route   POST /api/users/create
 // @access  Public (registration)
 export const createUser = async (req, res) => {
-    const { username, password, fullName, phoneNumber } = req.body;
+    const { username, password, fullName, phoneNumber, shopName, shopAddress, shopLocation } = req.body;
+
+    if (typeof shopName !== 'string' || !shopName.trim()) {
+        return res.status(400).json({ message: 'اسم المحل مطلوب' });
+    }
+    if (typeof shopAddress !== 'string' || !shopAddress.trim()) {
+        return res.status(400).json({ message: 'عنوان المحل مطلوب' });
+    }
 
     try {
         const phoneExists = await User.findOne({ phoneNumber });
@@ -127,7 +171,10 @@ export const createUser = async (req, res) => {
             username,
             password,
             fullName,
-            phoneNumber
+            phoneNumber,
+            shopName: shopName.trim(),
+            shopAddress: shopAddress.trim(),
+            shopLocation: parseShopLocation(shopLocation) || { lat: null, lng: null }
         });
 
         if (user) {
@@ -136,6 +183,7 @@ export const createUser = async (req, res) => {
                 username: user.username,
                 fullName: user.fullName,
                 phoneNumber: user.phoneNumber,
+                ...shopFields(user),
                 isActive: user.isActive,
                 createdAt: user.createdAt
             });
