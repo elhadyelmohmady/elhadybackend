@@ -149,11 +149,17 @@ export const changePassword = async (req, res) => {
 export const createUser = async (req, res) => {
     const { username, password, fullName, phoneNumber, shopName, shopAddress, shopLocation } = req.body;
 
-    if (typeof shopName !== 'string' || !shopName.trim()) {
-        return res.status(400).json({ message: 'اسم المحل مطلوب' });
-    }
-    if (typeof shopAddress !== 'string' || !shopAddress.trim()) {
-        return res.status(400).json({ message: 'عنوان المحل مطلوب' });
+    // App versions before shop info existed don't send these fields at all.
+    // Let them sign up (the newer app asks for shop info after login);
+    // when the fields are sent, they must be filled in.
+    const sentShopInfo = shopName !== undefined || shopAddress !== undefined;
+    if (sentShopInfo) {
+        if (typeof shopName !== 'string' || !shopName.trim()) {
+            return res.status(400).json({ message: 'اسم المحل مطلوب' });
+        }
+        if (typeof shopAddress !== 'string' || !shopAddress.trim()) {
+            return res.status(400).json({ message: 'عنوان المحل مطلوب' });
+        }
     }
 
     try {
@@ -172,8 +178,8 @@ export const createUser = async (req, res) => {
             password,
             fullName,
             phoneNumber,
-            shopName: shopName.trim(),
-            shopAddress: shopAddress.trim(),
+            shopName: sentShopInfo ? shopName.trim() : '',
+            shopAddress: sentShopInfo ? shopAddress.trim() : '',
             shopLocation: parseShopLocation(shopLocation) || { lat: null, lng: null }
         });
 
