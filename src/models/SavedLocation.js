@@ -11,13 +11,14 @@ const savedLocationSchema = new mongoose.Schema({
         required: true,
         trim: true
     },
+    // Map pin is optional (null when the customer didn't pick one)
     lat: {
         type: Number,
-        required: true
+        default: null
     },
     lng: {
         type: Number,
-        required: true
+        default: null
     },
     city: {
         type: String,

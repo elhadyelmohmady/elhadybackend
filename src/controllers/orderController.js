@@ -1,5 +1,5 @@
 import Order from '../models/Order.js';
-import Product from '../models/Product.js';
+import Product, { priceForQuantity } from '../models/Product.js';
 import Setting from '../models/Setting.js';
 import SavedLocation from '../models/SavedLocation.js';
 import User from '../models/User.js';
@@ -7,10 +7,10 @@ import Coupon from '../models/Coupon.js';
 import { getUserAccountSummary, recordTransaction } from '../services/accountService.js';
 import { notifyNewOrder, notifyOrderCancelled } from '../services/notificationService.js';
 
-// Shipping types with delivery day ranges
+// Shipping types with delivery day ranges. Only normal delivery is offered;
+// older app versions may still send 'express' — it is treated as normal.
 const SHIPPING_TYPES = {
-    normal: { min: 3, max: 5, label: 'عادي (3-5 أيام)' },
-    express: { min: 1, max: 2, label: 'سريع (1-2 يوم)' }
+    normal: { min: 1, max: 5, label: 'توصيل عادي (1-5 أيام)' }
 };
 
 export const createOrder = async (req, res) => {
@@ -21,10 +21,10 @@ export const createOrder = async (req, res) => {
     let deliveryDays;
 
     // Get shipping type and delivery days
-    const selectedShipping = shippingType ? SHIPPING_TYPES[shippingType] : SHIPPING_TYPES.normal;
-    if (!selectedShipping) {
+    if (shippingType && !['normal', 'express'].includes(shippingType)) {
         return res.status(400).json({ message: 'نوع الشحن غير صالح' });
     }
+    const selectedShipping = SHIPPING_TYPES.normal;
     deliveryDays = { min: selectedShipping.min, max: selectedShipping.max };
 
     // Support saved location ID, partial/full address object, or fallback default address
@@ -86,10 +86,10 @@ export const createOrder = async (req, res) => {
         return res.status(400).json({ message: 'خطأ في الكميات', errors });
     }
 
-    // Build order items with server-side prices and calculate subtotal
+    // Build order items with server-side prices (quantity offers applied) and calculate subtotal
     const orderItems = items.map(item => {
         const product = productMap.get(item.product);
-        return { product: product._id, quantity: item.quantity, price: product.price };
+        return { product: product._id, quantity: item.quantity, price: priceForQuantity(product, item.quantity) };
     });
 
     const subtotal = orderItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
@@ -190,7 +190,7 @@ export const createOrder = async (req, res) => {
         status: 'pending',
         paymentMethod: requestedPaymentMethod,
         address: orderAddress,
-        shippingType: shippingType || 'normal',
+        shippingType: 'normal',
         estimatedDeliveryDays: deliveryDays
     });
 

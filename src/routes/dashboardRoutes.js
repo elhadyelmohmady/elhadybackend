@@ -17,6 +17,7 @@ import {
     getOrder,
     updateOrderStatus,
     updateOrder,
+    payOrderInFull,
     getProducts,
     getProduct,
     createProduct,
@@ -54,7 +55,9 @@ import {
     deleteAd,
     toggleAdStatus,
     getSettings,
-    updateSettings
+    updateSettings,
+    toggleBestPrice,
+    getOffersSummary
 } from '../controllers/dashboardController.js';
 import { authenticateDashboard, requirePermission, requireRole } from '../middleware/dashboardAuth.js';
 import { productUpload, categoryUpload, brandUpload, companyUpload, adUpload, handleUploadError } from '../middleware/uploadMiddleware.js';
@@ -112,6 +115,7 @@ router.get('/orders', requirePermission('viewOrders'), getOrders);
 router.get('/orders/:id', requirePermission('viewOrders'), getOrder);
 router.put('/orders/:id/status', requirePermission('manageOrders'), updateOrderStatus);
 router.put('/orders/:id', requirePermission('manageOrders'), updateOrder);
+router.post('/orders/:id/pay-full', requirePermission('manageOrders'), payOrderInFull);
 
 // ==================== PRODUCT MANAGEMENT ====================
 router.get('/products', requirePermission('viewProducts'), getProducts);
@@ -119,6 +123,10 @@ router.get('/products/:id', requirePermission('viewProducts'), getProduct);
 router.post('/products', requirePermission('manageProducts'), productUpload.single('image'), handleUploadError, createProduct);
 router.put('/products/:id', requirePermission('manageProducts'), productUpload.single('image'), handleUploadError, updateProduct);
 router.delete('/products/:id', requirePermission('manageProducts'), deleteProduct);
+router.patch('/products/:id/toggle-best-price', requirePermission('manageProducts'), toggleBestPrice);
+
+// ==================== OFFERS ====================
+router.get('/offers', requirePermission('viewProducts'), getOffersSummary);
 
 // ==================== CATEGORY MANAGEMENT ====================
 router.get('/categories', requirePermission('viewCategories'), getCategories);

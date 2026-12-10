@@ -1,7 +1,7 @@
 import Admin from '../models/Admin.js';
 import User from '../models/User.js';
 import Order from '../models/Order.js';
-import Product from '../models/Product.js';
+import Product, { priceForQuantity } from '../models/Product.js';
 import Category from '../models/Category.js';
 import Brand from '../models/Brand.js';
 import Company from '../models/Company.js';
@@ -11,8 +11,8 @@ import Setting from '../models/Setting.js';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { processProductImage, processCategoryImage, processBrandLogo, processCompanyLogo, processAdImage, deleteFile } from '../utils/imageUpload.js';
-import { notifyOrderStatusChanged, notifyNewUser } from '../services/notificationService.js';
-import { recordTransaction } from '../services/accountService.js';
+import { notifyOrderStatusChanged, notifyNewUser, notifyNewPayment } from '../services/notificationService.js';
+import { recordTransaction, processUserPayment } from '../services/accountService.js';
 
 // @desc    Admin login
 // @route   POST /api/dashboard/auth/login
@@ -397,6 +397,85 @@ export const getOrder = async (req, res) => {
     res.json({ success: true, data: order });
 };
 
+// Cleans quantity offers sent by the dashboard (JSON string or array).
+// Returns { tiers } or { error }.
+const parseQuantityTiers = (raw, basePrice) => {
+    if (raw === undefined || raw === null || raw === '') return { tiers: [] };
+    let list;
+    try {
+        list = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    } catch {
+        return { error: 'بيانات عروض الكميات غير صالحة' };
+    }
+    if (!Array.isArray(list)) return { error: 'بيانات عروض الكميات غير صالحة' };
+
+    const tiers = [];
+    const seen = new Set();
+    for (const t of list) {
+        const minQuantity = Number(t?.minQuantity);
+        const price = Number(t?.price);
+        if (!Number.isInteger(minQuantity) || minQuantity < 2) {
+            return { error: 'أقل كمية في عرض الكميات يجب أن تكون 2 أو أكثر' };
+        }
+        if (!Number.isFinite(price) || price <= 0) {
+            return { error: 'سعر عرض الكميات يجب أن يكون أكبر من 0' };
+        }
+        if (basePrice !== undefined && Number.isFinite(Number(basePrice)) && price >= Number(basePrice)) {
+            return { error: 'سعر عرض الكميات يجب أن يكون أقل من سعر المنتج' };
+        }
+        if (seen.has(minQuantity)) {
+            return { error: 'لا يمكن تكرار نفس الكمية في عروض الكميات' };
+        }
+        seen.add(minQuantity);
+        tiers.push({ minQuantity, price, label: typeof t?.label === 'string' ? t.label.trim() : '' });
+    }
+    tiers.sort((a, b) => a.minQuantity - b.minQuantity);
+    return { tiers };
+};
+
+// @desc    Pay the whole remaining amount of an order in cash ("سداد على الفاتورة")
+// @route   POST /api/dashboard/orders/:id/pay-full
+// @access  Private (manageOrders permission)
+export const payOrderInFull = async (req, res) => {
+    const order = await Order.findById(req.params.id);
+    if (!order) {
+        return res.status(404).json({ success: false, message: 'الطلب غير موجود' });
+    }
+    if (order.status === 'cancelled') {
+        return res.status(400).json({ success: false, message: 'لا يمكن سداد طلب ملغى' });
+    }
+
+    // Computed on the server so a double click can never pay twice
+    const remaining = Math.round((order.total - (order.paidAmount || 0)) * 100) / 100;
+    if (remaining <= 0) {
+        return res.status(400).json({ success: false, message: 'تم سداد هذا الطلب بالكامل بالفعل' });
+    }
+
+    const result = await processUserPayment({
+        userId: order.customer,
+        amount: remaining,
+        orderId: order._id,
+        paymentMethod: 'cash',
+        paymentDate: new Date(),
+        recordedById: req.admin?._id || null,
+        notes: 'سداد على الفاتورة'
+    });
+
+    const updatedOrder = await Order.findById(order._id)
+        .populate('customer', 'username fullName phoneNumber')
+        .populate('items.product', 'name image price stock minOrderQty maxOrderQty');
+
+    notifyNewPayment(result.payment, updatedOrder, updatedOrder?.customer, req.admin).catch(err => {
+        console.error('Error sending payment notification:', err.message);
+    });
+
+    res.status(201).json({
+        success: true,
+        message: `تم سداد ${remaining} جنيه على الفاتورة`,
+        data: updatedOrder
+    });
+};
+
 // @desc    Update order status
 // @route   PUT /api/dashboard/orders/:id/status
 // @access  Private (manageOrders permission)
@@ -514,7 +593,7 @@ export const updateOrder = async (req, res) => {
         }
 
         // Existing items keep their original locked-in price; newly added items use current price
-        const price = oldItem ? oldItem.price : product.price;
+        const price = oldItem ? oldItem.price : priceForQuantity(product, quantity);
         newItems.push({ product: product._id, quantity, price });
     }
 
@@ -620,6 +699,19 @@ export const getProducts = async (req, res) => {
         query.stock = { $lt: 10 };
     }
 
+    if (req.query.onSale === 'true') {
+        query.originalPrice = { $ne: null };
+        query.$expr = { $gt: ['$originalPrice', '$price'] };
+    }
+
+    if (req.query.isBestPrice === 'true') {
+        query.isBestPrice = true;
+    }
+
+    if (req.query.hasQuantityOffers === 'true') {
+        query['quantityTiers.0'] = { $exists: true };
+    }
+
     const sortOptions = {
         name_asc: { name: 1, _id: 1 },
         name_desc: { name: -1, _id: 1 },
@@ -673,7 +765,11 @@ export const getProduct = async (req, res) => {
 // @access  Private (manageProducts permission)
 export const createProduct = async (req, res) => {
     try {
-        const { name, price, originalPrice, stock, brand, categories, keywords, metadata, minOrderQty, maxOrderQty } = req.body;
+        const { name, price, originalPrice, isBestPrice, quantityTiers, stock, brand, categories, keywords, metadata, description, minOrderQty, maxOrderQty } = req.body;
+        const parsedTiers = parseQuantityTiers(quantityTiers, price);
+        if (parsedTiers.error) {
+            return res.status(400).json({ success: false, message: parsedTiers.error });
+        }
         let image = req.body.image || null;
 
         // Process uploaded image if present
@@ -699,6 +795,9 @@ export const createProduct = async (req, res) => {
             keywords: keywords ? (Array.isArray(keywords) ? keywords : [keywords]) : [],
             image,
             metadata: metadata ? (typeof metadata === 'string' ? JSON.parse(metadata) : metadata) : {},
+            description: typeof description === 'string' ? description.trim() : '',
+            isBestPrice: isBestPrice === true || isBestPrice === 'true',
+            quantityTiers: parsedTiers.tiers,
             minOrderQty: minOrderQty !== undefined ? minOrderQty : 1,
             maxOrderQty: maxOrderQty !== undefined ? maxOrderQty : 100
         });
@@ -714,11 +813,19 @@ export const createProduct = async (req, res) => {
 // @access  Private (manageProducts permission)
 export const updateProduct = async (req, res) => {
     try {
-        const { name, price, originalPrice, stock, brand, categories, keywords, metadata, minOrderQty, maxOrderQty } = req.body;
+        const { name, price, originalPrice, isBestPrice, quantityTiers, stock, brand, categories, keywords, metadata, description, minOrderQty, maxOrderQty } = req.body;
 
         const product = await Product.findById(req.params.id);
         if (!product) {
             return res.status(404).json({ success: false, message: 'المنتج غير موجود' });
+        }
+
+        let parsedTiers = null;
+        if (quantityTiers !== undefined) {
+            parsedTiers = parseQuantityTiers(quantityTiers, price !== undefined ? price : product.price);
+            if (parsedTiers.error) {
+                return res.status(400).json({ success: false, message: parsedTiers.error });
+            }
         }
 
         let image = product.image;
@@ -750,6 +857,9 @@ export const updateProduct = async (req, res) => {
         if (keywords !== undefined) product.keywords = Array.isArray(keywords) ? keywords : [keywords];
         if (image !== undefined) product.image = image;
         if (metadata !== undefined) product.metadata = typeof metadata === 'string' ? JSON.parse(metadata) : metadata;
+        if (description !== undefined) product.description = String(description).trim();
+        if (isBestPrice !== undefined) product.isBestPrice = isBestPrice === true || isBestPrice === 'true';
+        if (parsedTiers) product.quantityTiers = parsedTiers.tiers;
         if (minOrderQty !== undefined) product.minOrderQty = minOrderQty;
         if (maxOrderQty !== undefined) product.maxOrderQty = maxOrderQty;
 
@@ -2056,4 +2166,65 @@ export const toggleAdStatus = async (req, res) => {
     ad.isActive = !ad.isActive;
     await ad.save();
     res.json({ success: true, data: ad, message: ad.isActive ? 'تم تفعيل الإعلان' : 'تم تعطيل الإعلان' });
+};
+
+// ==================== OFFERS (best price) ====================
+
+// @desc    Toggle product best price flag
+// @route   PATCH /api/dashboard/products/:id/toggle-best-price
+// @access  Private (manageProducts permission)
+export const toggleBestPrice = async (req, res) => {
+    try {
+        const product = await Product.findById(req.params.id);
+        if (!product) {
+            return res.status(404).json({ success: false, message: 'المنتج غير موجود' });
+        }
+
+        product.isBestPrice = !product.isBestPrice;
+        await product.save();
+
+        res.json({
+            success: true,
+            message: product.isBestPrice ? 'تم تفعيل شارة أفضل سعر للمنتج' : 'تم إلغاء شارة أفضل سعر',
+            data: { _id: product._id, name: product.name, isBestPrice: product.isBestPrice }
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+// @desc    Offers summary for the dashboard offers page
+// @route   GET /api/dashboard/offers
+// @access  Private (viewProducts permission)
+export const getOffersSummary = async (req, res) => {
+    try {
+        const onSaleQuery = { originalPrice: { $ne: null }, $expr: { $gt: ['$originalPrice', '$price'] } };
+        const bestPriceQuery = { isBestPrice: true };
+        const quantityTiersQuery = { 'quantityTiers.0': { $exists: true } };
+        const populateList = (query) => Product.find(query)
+            .populate('brand', 'name logo')
+            .populate('company', 'name logo')
+            .populate('categories', 'name')
+            .sort({ updatedAt: -1 })
+            .limit(50);
+
+        const [totalOnSale, totalBestPrice, totalQuantityTiers, onSale, bestPrice, quantityTiers] = await Promise.all([
+            Product.countDocuments(onSaleQuery),
+            Product.countDocuments(bestPriceQuery),
+            Product.countDocuments(quantityTiersQuery),
+            populateList(onSaleQuery),
+            populateList(bestPriceQuery),
+            populateList(quantityTiersQuery)
+        ]);
+
+        res.json({
+            success: true,
+            data: {
+                counts: { totalOnSale, totalBestPrice, totalQuantityTiers },
+                sampleOffers: { onSale, bestPrice, quantityTiers }
+            }
+        });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
 };

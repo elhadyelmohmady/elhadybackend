@@ -20,6 +20,9 @@ export const login = async (req, res) => {
                 username: user.username,
                 fullName: user.fullName,
                 phoneNumber: user.phoneNumber,
+                shopName: user.shopName || '',
+                shopAddress: user.shopAddress || '',
+                needsShopInfo: !user.shopName || !user.shopAddress,
                 token: generateToken(user._id)
             });
         } else {

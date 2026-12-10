@@ -33,20 +33,32 @@ export const getDefaultLocation = async (req, res) => {
 
 // @desc    Save a new location
 // @route   POST /api/locations
+// Map pin is optional: returns { lat, lng } numbers, or nulls when missing/invalid
+const parsePin = (lat, lng) => {
+    const la = Number(lat);
+    const ln = Number(lng);
+    const valid = lat !== null && lat !== undefined && lat !== '' &&
+        lng !== null && lng !== undefined && lng !== '' &&
+        Number.isFinite(la) && Number.isFinite(ln) &&
+        la >= -90 && la <= 90 && ln >= -180 && ln <= 180;
+    return valid ? { lat: la, lng: ln } : { lat: null, lng: null };
+};
+
 // @access  Private
 export const addLocation = async (req, res) => {
     try {
         const { label, lat, lng, city, locationDetails, isDefault } = req.body;
 
-        if (!label || !lat || !lng || !city || !locationDetails) {
+        if (!label || !city || !locationDetails) {
             return res.status(400).json({ message: 'جميع الحقول مطلوبة' });
         }
 
+        const pin = parsePin(lat, lng);
         const location = await SavedLocation.create({
             user: req.user._id,
             label,
-            lat,
-            lng,
+            lat: pin.lat,
+            lng: pin.lng,
             city,
             locationDetails,
             isDefault: isDefault || false
@@ -73,8 +85,12 @@ export const updateLocation = async (req, res) => {
         }
 
         if (label) location.label = label;
-        if (lat) location.lat = lat;
-        if (lng) location.lng = lng;
+        // Sending lat/lng (even null) replaces the pin; leaving them out keeps it
+        if (lat !== undefined || lng !== undefined) {
+            const pin = parsePin(lat, lng);
+            location.lat = pin.lat;
+            location.lng = pin.lng;
+        }
         if (city) location.city = city;
         if (locationDetails) location.locationDetails = locationDetails;
         if (isDefault !== undefined) location.isDefault = isDefault;
