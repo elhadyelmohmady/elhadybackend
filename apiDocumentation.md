@@ -337,6 +337,12 @@ Here's the full API documentation:
 
 ---
 
+## Gift offers
+
+See [GIFT_OFFERS_API.md](GIFT_OFFERS_API.md): buy N, get a free gift item.
+
+---
+
 ## Order Status Flow
 
 ```

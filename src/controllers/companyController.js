@@ -1,5 +1,6 @@
 import Company from '../models/Company.js';
 import Product from '../models/Product.js';
+import { PUBLIC_PRODUCT_FILTER, attachGiftOffers } from '../services/giftOfferService.js';
 import Brand from '../models/Brand.js';
 import Category from '../models/Category.js';
 
@@ -129,7 +130,8 @@ export const getCompanyProducts = async (req, res) => {
                 { company: company._id },
                 { brand: { $in: brandIds } }
             ],
-            stock: { $gt: 0 }
+            stock: { $gt: 0 },
+            ...PUBLIC_PRODUCT_FILTER
         };
 
         if (category) {
@@ -167,7 +169,7 @@ export const getCompanyProducts = async (req, res) => {
                 limit: Number(limit),
                 pages: Math.ceil(total / Number(limit))
             },
-            data: products
+            data: await attachGiftOffers(products)
         });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });

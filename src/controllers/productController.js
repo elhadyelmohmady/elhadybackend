@@ -1,4 +1,7 @@
+import mongoose from 'mongoose';
 import Product from '../models/Product.js';
+import GiftOffer from '../models/GiftOffer.js';
+import { PUBLIC_PRODUCT_FILTER, attachGiftOffers } from '../services/giftOfferService.js';
 
 /**
  * Get products with search, category/brand filter, and pagination
@@ -6,10 +9,10 @@ import Product from '../models/Product.js';
  */
 export const getProducts = async (req, res) => {
     try {
-        const { q, category, brand, company, sort, onSale, isBestPrice, hasQuantityOffers, page = 1, limit = 10 } = req.query;
+        const { q, category, brand, company, sort, onSale, isBestPrice, hasQuantityOffers, giftOffer, page = 1, limit = 10 } = req.query;
 
         // visible: {$ne: false} keeps legacy docs (no field) visible — ERP flag controls hiding
-        const query = { stock: { $gt: 0 }, visible: { $ne: false } };
+        const query = { stock: { $gt: 0 }, visible: { $ne: false }, ...PUBLIC_PRODUCT_FILTER };
 
         if (q) {
             query.$or = [
@@ -42,6 +45,14 @@ export const getProducts = async (req, res) => {
 
         if (hasQuantityOffers === 'true') {
             query['quantityTiers.0'] = { $exists: true };
+        }
+
+        // Products of one gift offer (opened from a gift-offer banner)
+        if (giftOffer) {
+            const offer = mongoose.isValidObjectId(giftOffer)
+                ? await GiftOffer.findById(giftOffer).select('products').lean()
+                : null;
+            query._id = { $in: offer ? offer.products : [] };
         }
 
         const sortOptions = {
@@ -77,7 +88,7 @@ export const getProducts = async (req, res) => {
                 limit: Number(limit),
                 pages: Math.ceil(total / limit)
             },
-            data: products
+            data: await attachGiftOffers(products)
         });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
@@ -90,7 +101,7 @@ export const getProducts = async (req, res) => {
  */
 export const getProductById = async (req, res) => {
     try {
-        const product = await Product.findOne({ _id: req.params.id, stock: { $gt: 0 }, visible: { $ne: false } })
+        const product = await Product.findOne({ _id: req.params.id, stock: { $gt: 0 }, visible: { $ne: false }, ...PUBLIC_PRODUCT_FILTER })
             .populate('categories', 'name slug image')
             .populate('brand', 'name logo')
             .populate('company', 'name logo');
@@ -99,7 +110,7 @@ export const getProductById = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Product not found' });
         }
 
-        res.status(200).json({ success: true, data: product });
+        res.status(200).json({ success: true, data: await attachGiftOffers(product) });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }

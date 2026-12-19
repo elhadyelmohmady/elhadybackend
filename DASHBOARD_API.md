@@ -497,6 +497,12 @@ curl -X PUT http://localhost:3000/api/dashboard/brands/brand_id \
 
 ---
 
+## Gift offers
+
+See [GIFT_OFFERS_API.md](GIFT_OFFERS_API.md): buy N, get a free gift item.
+
+---
+
 ## 📝 Response Format
 
 ### Success Response:

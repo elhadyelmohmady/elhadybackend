@@ -53,6 +53,14 @@ const productSchema = new mongoose.Schema({
         index: true
     },
     quantityTiers: [quantityTierSchema],
+    // Dashboard-owned: a gift item (e.g. a sample bag) that is only ever added to
+    // orders by a gift offer. Hidden from every customer listing and can't be
+    // bought directly. Kept apart from `visible`, which the ERP sync rewrites.
+    isGiftOnly: {
+        type: Boolean,
+        default: false,
+        index: true
+    },
     stock: { type: Number, default: 0 },
     categories: [{
         type: mongoose.Schema.Types.ObjectId,

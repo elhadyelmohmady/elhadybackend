@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import Product from './Product.js';
+import { releaseGiftItems } from '../services/giftOfferService.js';
 
 const orderItemSchema = new mongoose.Schema({
     product: {
@@ -15,6 +16,16 @@ const orderItemSchema = new mongoose.Schema({
     price: {
         type: Number,
         required: true
+    },
+    // Free gift line added by the server from a gift offer (price is 0)
+    isGift: {
+        type: Boolean,
+        default: false
+    },
+    giftOffer: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'GiftOffer',
+        default: null
     }
 }, { _id: false });
 
@@ -108,13 +119,16 @@ orderSchema.pre('save', async function (next) {
     if (this.isModified('status') && this.status === 'cancelled') {
         const original = await Order.findById(this._id).lean();
         if (original && original.status !== 'cancelled') {
-            const bulkOps = this.items.map(item => ({
+            const paidItems = this.items.filter(item => !item.isGift);
+            const bulkOps = paidItems.map(item => ({
                 updateOne: {
                     filter: { _id: item.product },
                     update: { $inc: { stock: item.quantity, totalOrdered: -item.quantity } }
                 }
             }));
-            await Product.bulkWrite(bulkOps);
+            if (bulkOps.length > 0) await Product.bulkWrite(bulkOps);
+            // Gift lines: give their stock back and free their place in the offer's limit
+            await releaseGiftItems(this.items.filter(item => item.isGift));
         }
     }
     next();

@@ -26,11 +26,25 @@ const adSchema = new mongoose.Schema({
         default: 'slider',
         index: true
     },
+    // 'image': a designed picture. 'gift_offer': the app draws the banner/popup
+    // itself from the linked gift offer (the image is then only a fallback for
+    // app versions that don't know gift offers yet).
+    template: {
+        type: String,
+        enum: ['image', 'gift_offer'],
+        default: 'image'
+    },
+    giftOffer: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'GiftOffer',
+        default: null
+    },
     // Relative path served from /ad_images (e.g. "ad_images/ad-...webp")
     // or an absolute external URL
     image: {
         type: String,
-        required: [true, 'صورة الإعلان مطلوبة'],
+        required: [function () { return this.template !== 'gift_offer'; }, 'صورة الإعلان مطلوبة'],
+        default: null,
         trim: true
     },
     // Call-to-action button label shown on the ad (mobile)
