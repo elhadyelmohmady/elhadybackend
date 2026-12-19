@@ -1,4 +1,6 @@
+import mongoose from 'mongoose';
 import Product from '../models/Product.js';
+import GiftOffer from '../models/GiftOffer.js';
 import { PUBLIC_PRODUCT_FILTER, attachGiftOffers } from '../services/giftOfferService.js';
 
 /**
@@ -7,7 +9,7 @@ import { PUBLIC_PRODUCT_FILTER, attachGiftOffers } from '../services/giftOfferSe
  */
 export const getProducts = async (req, res) => {
     try {
-        const { q, category, brand, company, sort, onSale, isBestPrice, hasQuantityOffers, page = 1, limit = 10 } = req.query;
+        const { q, category, brand, company, sort, onSale, isBestPrice, hasQuantityOffers, giftOffer, page = 1, limit = 10 } = req.query;
 
         // visible: {$ne: false} keeps legacy docs (no field) visible — ERP flag controls hiding
         const query = { stock: { $gt: 0 }, visible: { $ne: false }, ...PUBLIC_PRODUCT_FILTER };
@@ -43,6 +45,14 @@ export const getProducts = async (req, res) => {
 
         if (hasQuantityOffers === 'true') {
             query['quantityTiers.0'] = { $exists: true };
+        }
+
+        // Products of one gift offer (opened from a gift-offer banner)
+        if (giftOffer) {
+            const offer = mongoose.isValidObjectId(giftOffer)
+                ? await GiftOffer.findById(giftOffer).select('products').lean()
+                : null;
+            query._id = { $in: offer ? offer.products : [] };
         }
 
         const sortOptions = {
