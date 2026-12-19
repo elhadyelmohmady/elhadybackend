@@ -1,5 +1,14 @@
 import express from 'express';
 import {
+    getGiftOffers,
+    getGiftOffer,
+    createGiftOffer,
+    updateGiftOffer,
+    toggleGiftOfferStatus,
+    deleteGiftOffer,
+    getGiftOfferStats
+} from '../controllers/giftOfferController.js';
+import {
     login,
     getCurrentAdmin,
     getDashboardStats,
@@ -127,6 +136,15 @@ router.patch('/products/:id/toggle-best-price', requirePermission('manageProduct
 
 // ==================== OFFERS ====================
 router.get('/offers', requirePermission('viewProducts'), getOffersSummary);
+
+// ==================== GIFT OFFERS (buy N, get a gift) ====================
+router.get('/gift-offers', requirePermission('viewProducts'), getGiftOffers);
+router.get('/gift-offers/:id', requirePermission('viewProducts'), getGiftOffer);
+router.get('/gift-offers/:id/stats', requirePermission('viewProducts'), getGiftOfferStats);
+router.post('/gift-offers', requirePermission('manageProducts'), createGiftOffer);
+router.put('/gift-offers/:id', requirePermission('manageProducts'), updateGiftOffer);
+router.patch('/gift-offers/:id/toggle-status', requirePermission('manageProducts'), toggleGiftOfferStatus);
+router.delete('/gift-offers/:id', requirePermission('manageProducts'), deleteGiftOffer);
 
 // ==================== CATEGORY MANAGEMENT ====================
 router.get('/categories', requirePermission('viewCategories'), getCategories);

@@ -209,6 +209,7 @@ export const notifyNewOrder = async (order, customer) => {
 
     const itemsSummary = order.items?.map(i => {
         const name = i.product?.name || 'منتج';
+        if (i.isGift) return `• 🎁 ${name} × ${i.quantity} (هدية)`;
         return `• ${name} × ${i.quantity} (${i.price} ج.م)`;
     }).join('\n') || '';
 

@@ -6,6 +6,7 @@ import User from '../models/User.js';
 import Coupon from '../models/Coupon.js';
 import { getUserAccountSummary, recordTransaction } from '../services/accountService.js';
 import { notifyNewOrder, notifyOrderCancelled } from '../services/notificationService.js';
+import { reconcileOrderGifts, attachGiftOffers } from '../services/giftOfferService.js';
 
 // Shipping types with delivery day ranges. Only normal delivery is offered;
 // older app versions may still send 'express' — it is treated as normal.
@@ -67,6 +68,15 @@ export const createOrder = async (req, res) => {
 
     const productMap = new Map(products.map(p => [p._id.toString(), p]));
     const errors = [];
+
+    // Gift-only items (e.g. sample bags) come with gift offers, they can't be bought
+    const giftOnly = products.filter(p => p.isGiftOnly);
+    if (giftOnly.length > 0) {
+        return res.status(400).json({
+            message: 'بعض المنتجات هدايا فقط ولا يمكن شراؤها',
+            errors: giftOnly.map(p => `${p.name}: هدية فقط`)
+        });
+    }
 
     // Validate quantity limits and stock
     for (const item of items) {
@@ -174,9 +184,17 @@ export const createOrder = async (req, res) => {
     }));
     await Product.bulkWrite(incrementOps);
 
+    // Gift offers: the server decides the free lines. A gift problem never blocks the order.
+    let giftItems = [];
+    try {
+        giftItems = await reconcileOrderGifts({ paidItems: orderItems });
+    } catch (err) {
+        console.error('Error adding gift offers to order:', err.message);
+    }
+
     const order = await Order.create({
         customer: customerId,
-        items: orderItems,
+        items: [...orderItems, ...giftItems],
         subtotal,
         discount: discountAmount,
         coupon: appliedCoupon ? {
@@ -321,14 +339,16 @@ export const getReorderPreview = async (req, res) => {
         return res.status(404).json({ message: 'الطلب غير موجود' });
     }
 
-    const productIds = order.items.map(i => i.product);
+    // Gift lines come back by themselves with the offer — don't re-add them to the cart
+    const paidItems = order.items.filter(i => !i.isGift);
+    const productIds = paidItems.map(i => i.product);
     const products = await Product.find({ _id: { $in: productIds } }).lean();
     const productMap = new Map(products.map(p => [p._id.toString(), p]));
 
-    const items = order.items.map(item => {
+    const items = paidItems.map(item => {
         const product = productMap.get(item.product.toString());
 
-        if (!product) {
+        if (!product || product.isGiftOnly) {
             return {
                 product: item.product,
                 orderedQuantity: item.quantity,
@@ -427,6 +447,7 @@ export const getFrequentItems = async (req, res) => {
     const results = await Order.aggregate([
         { $match: { customer: req.user._id, status: { $ne: 'cancelled' } } },
         { $unwind: '$items' },
+        { $match: { 'items.isGift': { $ne: true } } },
         {
             $group: {
                 _id: '$items.product',
@@ -446,6 +467,7 @@ export const getFrequentItems = async (req, res) => {
             }
         },
         { $unwind: '$product' },
+        { $match: { 'product.isGiftOnly': { $ne: true } } },
         {
             $project: {
                 _id: 0,
@@ -465,7 +487,8 @@ export const getFrequentItems = async (req, res) => {
         }
     ]);
 
-    res.json({ data: results });
+    const productsWithOffers = await attachGiftOffers(results.map(r => r.product));
+    res.json({ data: results.map((r, i) => ({ ...r, product: productsWithOffers[i] })) });
 };
 
 export const getOrderSettings = async (req, res) => {

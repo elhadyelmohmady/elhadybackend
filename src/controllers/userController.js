@@ -1,5 +1,6 @@
 import User from '../models/User.js';
 import Product from '../models/Product.js';
+import { attachGiftOffers } from '../services/giftOfferService.js';
 import bcrypt from 'bcryptjs';
 
 // Returns { lat, lng } when both are valid numbers, else null
@@ -222,7 +223,7 @@ export const getFavorites = async (req, res) => {
     try {
         const user = await User.findById(req.user._id).populate({
             path: 'favorites',
-            match: { stock: { $gt: 0 } },
+            match: { stock: { $gt: 0 }, isGiftOnly: { $ne: true } },
             select: 'name image price stock minOrderQty maxOrderQty brand categories',
             populate: [{ path: 'brand', select: 'name' }, { path: 'categories', select: 'name' }]
         });
@@ -232,7 +233,7 @@ export const getFavorites = async (req, res) => {
         }
 
         const favorites = (user.favorites || []).filter(Boolean);
-        res.json({ data: favorites });
+        res.json({ data: await attachGiftOffers(favorites) });
     } catch (error) {
         console.error(error);
         res.status(500).json({ message: 'Server error while fetching favorites' });
@@ -246,8 +247,8 @@ export const addFavorite = async (req, res) => {
     try {
         const { productId } = req.params;
 
-        const product = await Product.findById(productId).select('_id');
-        if (!product) {
+        const product = await Product.findById(productId).select('_id isGiftOnly');
+        if (!product || product.isGiftOnly) {
             return res.status(404).json({ message: 'المنتج غير موجود' });
         }
 

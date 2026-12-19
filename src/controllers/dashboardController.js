@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import Admin from '../models/Admin.js';
 import User from '../models/User.js';
 import Order from '../models/Order.js';
@@ -13,6 +14,8 @@ import jwt from 'jsonwebtoken';
 import { processProductImage, processCategoryImage, processBrandLogo, processCompanyLogo, processAdImage, deleteFile } from '../utils/imageUpload.js';
 import { notifyOrderStatusChanged, notifyNewUser, notifyNewPayment } from '../services/notificationService.js';
 import { recordTransaction, processUserPayment } from '../services/accountService.js';
+import { reconcileOrderGifts } from '../services/giftOfferService.js';
+import GiftOffer from '../models/GiftOffer.js';
 
 // @desc    Admin login
 // @route   POST /api/dashboard/auth/login
@@ -547,7 +550,9 @@ export const updateOrder = async (req, res) => {
     // Normalize & merge duplicate product entries from the request
     const requestedMap = new Map();
     for (const raw of items) {
-        const pid = String(raw.product);
+        // Gift lines are managed by the server from the gift offers, not edited by hand
+        if (raw && raw.isGift) continue;
+        const pid = String(raw.product?._id || raw.product);
         const quantity = Number(raw.quantity);
         if (!pid || !Number.isInteger(quantity) || quantity < 1) {
             return res.status(400).json({ success: false, message: 'بيانات المنتجات غير صالحة' });
@@ -555,7 +560,8 @@ export const updateOrder = async (req, res) => {
         requestedMap.set(pid, (requestedMap.get(pid) || 0) + quantity);
     }
 
-    const oldItemsMap = new Map(order.items.map(i => [i.product.toString(), i]));
+    const oldGiftItems = order.items.filter(i => i.isGift);
+    const oldItemsMap = new Map(order.items.filter(i => !i.isGift).map(i => [i.product.toString(), i]));
 
     const productIds = [...requestedMap.keys()];
     const products = await Product.find({ _id: { $in: productIds } }).lean();
@@ -565,6 +571,14 @@ export const updateOrder = async (req, res) => {
         return res.status(400).json({ success: false, message: 'بعض المنتجات غير موجودة', missing });
     }
     const productMap = new Map(products.map(p => [p._id.toString(), p]));
+
+    // A gift-only item sent back as a normal line (older dashboard) is a gift line: skip it
+    for (const p of products) {
+        if (p.isGiftOnly) requestedMap.delete(p._id.toString());
+    }
+    if (requestedMap.size === 0) {
+        return res.status(400).json({ success: false, message: 'يجب أن يحتوي الطلب على منتج واحد على الأقل' });
+    }
 
     const errors = [];
     const newItems = [];
@@ -646,10 +660,18 @@ export const updateOrder = async (req, res) => {
         await Product.bulkWrite(restoreOps);
     }
 
+    // Recalculate the order's gifts for the new quantities
+    let giftItems = oldGiftItems;
+    try {
+        giftItems = await reconcileOrderGifts({ paidItems: newItems, existingGifts: oldGiftItems });
+    } catch (err) {
+        console.error('Error updating gift offers for order:', err.message);
+    }
+
     const oldTotal = order.total;
     const newTotal = newItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
 
-    order.items = newItems;
+    order.items = [...newItems, ...giftItems];
     order.total = newTotal;
     await order.save();
 
@@ -706,6 +728,13 @@ export const getProducts = async (req, res) => {
 
     if (req.query.isBestPrice === 'true') {
         query.isBestPrice = true;
+    }
+
+    // ?isGiftOnly=true → only gift items, false → hide them (for pickers)
+    if (req.query.isGiftOnly === 'true') {
+        query.isGiftOnly = true;
+    } else if (req.query.isGiftOnly === 'false') {
+        query.isGiftOnly = { $ne: true };
     }
 
     if (req.query.hasQuantityOffers === 'true') {
@@ -765,7 +794,7 @@ export const getProduct = async (req, res) => {
 // @access  Private (manageProducts permission)
 export const createProduct = async (req, res) => {
     try {
-        const { name, price, originalPrice, isBestPrice, quantityTiers, stock, brand, categories, keywords, metadata, description, minOrderQty, maxOrderQty } = req.body;
+        const { name, price, originalPrice, isBestPrice, isGiftOnly, quantityTiers, stock, brand, categories, keywords, metadata, description, minOrderQty, maxOrderQty } = req.body;
         const parsedTiers = parseQuantityTiers(quantityTiers, price);
         if (parsedTiers.error) {
             return res.status(400).json({ success: false, message: parsedTiers.error });
@@ -797,6 +826,7 @@ export const createProduct = async (req, res) => {
             metadata: metadata ? (typeof metadata === 'string' ? JSON.parse(metadata) : metadata) : {},
             description: typeof description === 'string' ? description.trim() : '',
             isBestPrice: isBestPrice === true || isBestPrice === 'true',
+            isGiftOnly: isGiftOnly === true || isGiftOnly === 'true',
             quantityTiers: parsedTiers.tiers,
             minOrderQty: minOrderQty !== undefined ? minOrderQty : 1,
             maxOrderQty: maxOrderQty !== undefined ? maxOrderQty : 100
@@ -813,7 +843,7 @@ export const createProduct = async (req, res) => {
 // @access  Private (manageProducts permission)
 export const updateProduct = async (req, res) => {
     try {
-        const { name, price, originalPrice, isBestPrice, quantityTiers, stock, brand, categories, keywords, metadata, description, minOrderQty, maxOrderQty } = req.body;
+        const { name, price, originalPrice, isBestPrice, isGiftOnly, quantityTiers, stock, brand, categories, keywords, metadata, description, minOrderQty, maxOrderQty } = req.body;
 
         const product = await Product.findById(req.params.id);
         if (!product) {
@@ -859,6 +889,7 @@ export const updateProduct = async (req, res) => {
         if (metadata !== undefined) product.metadata = typeof metadata === 'string' ? JSON.parse(metadata) : metadata;
         if (description !== undefined) product.description = String(description).trim();
         if (isBestPrice !== undefined) product.isBestPrice = isBestPrice === true || isBestPrice === 'true';
+        if (isGiftOnly !== undefined) product.isGiftOnly = isGiftOnly === true || isGiftOnly === 'true';
         if (parsedTiers) product.quantityTiers = parsedTiers.tiers;
         if (minOrderQty !== undefined) product.minOrderQty = minOrderQty;
         if (maxOrderQty !== undefined) product.maxOrderQty = maxOrderQty;
@@ -2042,6 +2073,16 @@ export const getAd = async (req, res) => {
     res.json({ success: true, data: ad });
 };
 
+// Reads template/giftOffer for an ad. Returns { template, giftOffer } or { error }.
+const readAdTemplate = async (template, giftOffer) => {
+    if (template !== 'gift_offer') return { template: 'image', giftOffer: null };
+    const id = parseOptionalString(giftOffer);
+    if (!id || !mongoose.isValidObjectId(id)) return { error: 'اختر عرض الهدية للإعلان' };
+    const offer = await GiftOffer.findById(id).select('_id').lean();
+    if (!offer) return { error: 'عرض الهدية غير موجود' };
+    return { template: 'gift_offer', giftOffer: offer._id };
+};
+
 // @desc    Create new ad
 // @route   POST /api/dashboard/ads
 // @access  Private (manageAds permission)
@@ -2050,14 +2091,19 @@ export const createAd = async (req, res) => {
         const {
             title, subtitle, advertiser, type, image, ctaText,
             screen, params, externalUrl, order, isActive,
-            startDate, endDate, popupFrequency
+            startDate, endDate, popupFrequency, template, giftOffer
         } = req.body;
+
+        const adTemplate = await readAdTemplate(template, giftOffer);
+        if (adTemplate.error) {
+            return res.status(400).json({ success: false, message: adTemplate.error });
+        }
 
         let imagePath = parseOptionalString(image);
         if (req.file) {
             imagePath = await processAdImage(req.file);
         }
-        if (!imagePath) {
+        if (!imagePath && adTemplate.template === 'image') {
             return res.status(400).json({ success: false, message: 'صورة الإعلان مطلوبة' });
         }
 
@@ -2068,7 +2114,9 @@ export const createAd = async (req, res) => {
             subtitle: subtitle ? String(subtitle).trim() : '',
             advertiser: advertiser ? String(advertiser).trim() : '',
             type: adType,
-            image: imagePath,
+            template: adTemplate.template,
+            giftOffer: adTemplate.giftOffer,
+            image: imagePath || null,
             ctaText: ctaText ? String(ctaText).trim() : '',
             screen: parseOptionalString(screen),
             params: parseAdParams(params),
@@ -2094,12 +2142,24 @@ export const updateAd = async (req, res) => {
         const {
             title, subtitle, advertiser, type, image, ctaText,
             screen, params, externalUrl, order, isActive,
-            startDate, endDate, popupFrequency
+            startDate, endDate, popupFrequency, template, giftOffer
         } = req.body;
 
         const ad = await Ad.findById(req.params.id);
         if (!ad) {
             return res.status(404).json({ success: false, message: 'الإعلان غير موجود' });
+        }
+
+        if (template !== undefined || giftOffer !== undefined) {
+            const adTemplate = await readAdTemplate(
+                template !== undefined ? template : ad.template,
+                giftOffer !== undefined ? giftOffer : ad.giftOffer?.toString()
+            );
+            if (adTemplate.error) {
+                return res.status(400).json({ success: false, message: adTemplate.error });
+            }
+            ad.template = adTemplate.template;
+            ad.giftOffer = adTemplate.giftOffer;
         }
 
         if (title !== undefined) ad.title = title ? String(title).trim() : '';
@@ -2122,7 +2182,8 @@ export const updateAd = async (req, res) => {
             if (!nextImage && ad.image && !/^https?:\/\//i.test(ad.image)) {
                 await deleteFile(ad.image);
             }
-            ad.image = nextImage || ad.image;
+            // A gift-offer ad may drop its (fallback) image; an image ad keeps its last one
+            ad.image = nextImage || (ad.template === 'gift_offer' ? null : ad.image);
         }
 
         if (screen !== undefined) ad.screen = parseOptionalString(screen);

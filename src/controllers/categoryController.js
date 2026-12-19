@@ -1,5 +1,6 @@
 import Category from '../models/Category.js';
 import Product from '../models/Product.js';
+import { PUBLIC_PRODUCT_FILTER, attachGiftOffers } from '../services/giftOfferService.js';
 import Brand from '../models/Brand.js';
 
 /**
@@ -52,7 +53,8 @@ export const getCategoryProducts = async (req, res) => {
 
         const query = {
             categories: { $in: allCategoryIds },
-            stock: { $gt: 0 }
+            stock: { $gt: 0 },
+            ...PUBLIC_PRODUCT_FILTER
         };
 
         const [products, total] = await Promise.all([
@@ -76,7 +78,7 @@ export const getCategoryProducts = async (req, res) => {
                 limit: Number(limit),
                 pages: Math.ceil(total / limit)
             },
-            data: products
+            data: await attachGiftOffers(products)
         });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
@@ -127,7 +129,8 @@ export const getCategoryBrands = async (req, res) => {
             categories: { $in: allCategoryIds },
             brand: { $ne: null },
             deleteFlag: { $ne: 1 },
-            stock: { $gt: 0 }
+            stock: { $gt: 0 },
+            ...PUBLIC_PRODUCT_FILTER
         }).distinct('brand');
         const brands = await Brand.find({
             $or: [
