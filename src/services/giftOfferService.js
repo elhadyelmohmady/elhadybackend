@@ -1,6 +1,8 @@
 import mongoose from 'mongoose';
 import Product from '../models/Product.js';
 import GiftOffer, { activeGiftOffersQuery } from '../models/GiftOffer.js';
+import User from '../models/User.js';
+import { createNotification, sendBulkPushNotifications } from './notificationService.js';
 
 // Filter every customer-facing product query adds: gift-only items never show.
 export const PUBLIC_PRODUCT_FILTER = { isGiftOnly: { $ne: true } };
@@ -245,4 +247,97 @@ export const attachGiftOffers = async (products) => {
         return { ...plain, giftOffer: byProduct.get(idOf(plain._id)) || null };
     });
     return Array.isArray(products) ? withOffers : withOffers[0];
+};
+
+// ─── "A new offer started" notification ───
+
+// An offer that started more than this long ago is not announced
+// (e.g. offers that already existed before notifications were added).
+const ANNOUNCE_WINDOW_MS = 2 * 24 * 60 * 60 * 1000;
+
+export const offerHeadline = (offer) => {
+    if (offer.title) return offer.title;
+    const gift = offer.giftProduct?.name || 'هدية';
+    const giftPart = offer.giftQuantity > 1 ? `${offer.giftQuantity} ${gift}` : gift;
+    return `اشترِ ${offer.buyQuantity} واحصل على ${giftPart} مجاناً`;
+};
+
+/**
+ * Announce gift offers that are running now and haven't been announced yet:
+ * one in-app notification for everyone plus a push to every active customer.
+ * Each offer is claimed atomically first, so it is never announced twice
+ * (even if the scheduler and a dashboard save run at the same moment).
+ * Returns how many offers were announced.
+ */
+export const notifyStartedGiftOffers = async () => {
+    const now = new Date();
+    const candidates = await GiftOffer.find({
+        ...activeGiftOffersQuery(now),
+        notifyOnStart: { $ne: false },
+        startNotifiedAt: null
+    }).populate('giftProduct', 'name stock').lean();
+
+    let announced = 0;
+    for (const offer of candidates) {
+        const startedAt = offer.startDate || offer.createdAt;
+        if (!startedAt || now - new Date(startedAt) > ANNOUNCE_WINDOW_MS) continue;
+        if (!offer.giftProduct || offer.giftProduct.stock <= 0) continue; // nothing to give yet
+        if (offer.totalGiftLimit && (offer.giftsGiven || 0) >= offer.totalGiftLimit) continue;
+
+        const claimed = await GiftOffer.updateOne(
+            { _id: offer._id, startNotifiedAt: null },
+            { $set: { startNotifiedAt: now } }
+        );
+        if (claimed.modifiedCount !== 1) continue;
+
+        const title = '🎁 عرض جديد: هدية مجانية!';
+        const message = offerHeadline(offer) + (offer.subtitle ? ` — ${offer.subtitle}` : '');
+        try {
+            await createNotification({
+                title,
+                message,
+                type: 'system_event',
+                recipientType: 'all',
+                recipientModel: 'User',
+                metadata: { giftOfferId: offer._id, kind: 'gift_offer_started' },
+                sendTelegram: false
+            });
+            const users = await User.find({ isActive: true, fcmToken: { $nin: [null, ''] } }).select('fcmToken').lean();
+            await sendBulkPushNotifications(users.map(u => u.fcmToken), title, message);
+            announced++;
+        } catch (err) {
+            console.error('[GiftOffers] Announcing offer failed:', err.message);
+        }
+    }
+    return announced;
+};
+
+// Checks every few minutes so scheduled offers are announced when they start
+export const startGiftOfferScheduler = (intervalMs = 5 * 60 * 1000) => {
+    const run = () => notifyStartedGiftOffers().catch(err =>
+        console.error('[GiftOffers] Scheduler error:', err.message)
+    );
+    setTimeout(run, 30 * 1000); // shortly after boot, once the DB is connected
+    return setInterval(run, intervalMs);
+};
+
+// ─── Counts for the app's home offer icons ───
+
+/**
+ * How many products customers can see in each offer group.
+ * giftOffers = products that are in a running gift offer.
+ */
+export const getOfferCounts = async () => {
+    const base = { stock: { $gt: 0 }, visible: { $ne: false }, ...PUBLIC_PRODUCT_FILTER };
+    const offers = await getActiveGiftOffers();
+    const giftProductIds = [...new Set(offers.flatMap(o => o.products))];
+    const [quantityOffers, bestPrice, onSale, giftOffers] = await Promise.all([
+        Product.countDocuments({ ...base, 'quantityTiers.0': { $exists: true } }),
+        Product.countDocuments({ ...base, isBestPrice: true }),
+        Product.countDocuments({ ...base, originalPrice: { $ne: null }, $expr: { $gt: ['$originalPrice', '$price'] } }),
+        giftProductIds.length
+            ? Product.countDocuments({ ...base, _id: { $in: giftProductIds } })
+            : 0
+    ]);
+    return { quantityOffers, bestPrice, onSale, giftOffers, giftOfferCount: offers.length };
 };

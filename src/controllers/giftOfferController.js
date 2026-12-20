@@ -2,6 +2,12 @@ import mongoose from 'mongoose';
 import GiftOffer from '../models/GiftOffer.js';
 import Product from '../models/Product.js';
 import Order from '../models/Order.js';
+import { notifyStartedGiftOffers } from '../services/giftOfferService.js';
+
+// Announce offers that just started (runs in the background; never blocks the save)
+const announceStartedOffers = () => notifyStartedGiftOffers().catch(err =>
+    console.error('[GiftOffers] Announce after save failed:', err.message)
+);
 
 const toBool = (v) => v === true || v === 'true';
 const optionalPositiveInt = (v) => {
@@ -77,7 +83,7 @@ const readOfferInput = async (body, existing = null) => {
         if (Number.isNaN(d)) return { error: 'تاريخ غير صالح' };
         if (d !== undefined) data[key] = d;
     }
-    for (const key of ['isActive', 'showOnProductCard']) {
+    for (const key of ['isActive', 'showOnProductCard', 'notifyOnStart']) {
         if (body[key] !== undefined) data[key] = toBool(body[key]);
     }
 
@@ -161,6 +167,7 @@ export const createGiftOffer = async (req, res) => {
     const { data, error } = await readOfferInput(req.body);
     if (error) return res.status(400).json({ success: false, message: error });
     const offer = await GiftOffer.create({ ...data, giftsGiven: 0 });
+    announceStartedOffers();
     const populated = await populateOffer(GiftOffer.findById(offer._id));
     res.status(201).json({ success: true, data: withStatus(populated) });
 };
@@ -182,6 +189,7 @@ export const updateGiftOffer = async (req, res) => {
 
     Object.assign(offer, data);
     await offer.save();
+    announceStartedOffers();
     const populated = await populateOffer(GiftOffer.findById(offer._id));
     res.json({ success: true, data: withStatus(populated) });
 };
@@ -198,6 +206,7 @@ export const toggleGiftOfferStatus = async (req, res) => {
     }
     offer.isActive = !offer.isActive;
     await offer.save();
+    if (offer.isActive) announceStartedOffers();
     res.json({
         success: true,
         data: withStatus(offer),
