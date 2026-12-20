@@ -49,7 +49,10 @@ const giftOfferSchema = new mongoose.Schema({
     startDate: { type: Date, default: null },
     endDate: { type: Date, default: null },
     isActive: { type: Boolean, default: true, index: true },
-    showOnProductCard: { type: Boolean, default: true }
+    showOnProductCard: { type: Boolean, default: true },
+    // Tell every customer (push + in-app) when the offer starts — once per offer
+    notifyOnStart: { type: Boolean, default: true },
+    startNotifiedAt: { type: Date, default: null }
 }, {
     timestamps: true
 });

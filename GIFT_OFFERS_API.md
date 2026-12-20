@@ -50,9 +50,25 @@ Offers running now whose gift is still in stock and whose limit isn't used up.
 `GET /api/users/favorites` and `GET /api/orders/frequent-items` add `giftOffer` to each product:
 the same object as above, or `null`.
 
-### `GET /api/products?giftOffer=<offerId>`
+### `GET /api/products?giftOffer=<offerId>` / `?hasGiftOffer=true`
 
-Only the products of that offer (used when a gift-offer banner is pressed).
+Only the products of that offer (gift-offer banner), or of every running offer (home "عروض الهدايا" icon).
+
+### `GET /api/products/offer-counts`
+
+Badge numbers for the home offer icons: products customers can see in each group.
+
+```json
+{ "success": true, "data": { "quantityOffers": 12, "bestPrice": 30, "onSale": 8, "giftOffers": 4, "giftOfferCount": 1 } }
+```
+
+### "New offer" notification
+
+When an offer starts (on save if it runs now, or when its start date comes; the server checks every
+5 minutes) every customer gets one in-app notification (`recipientType: "all"`,
+`metadata.kind: "gift_offer_started"`, `metadata.giftOfferId`) and a push. Each offer is announced
+once (`startNotifiedAt`). Switch it off per offer with `notifyOnStart: false`. Offers that started
+more than 2 days ago are not announced.
 
 ### Orders
 
@@ -103,7 +119,8 @@ Body (create / update):
   "startDate": "2026-12-20T00:00:00.000Z",
   "endDate": null,
   "isActive": true,
-  "showOnProductCard": true
+  "showOnProductCard": true,
+  "notifyOnStart": true
 }
 ```
 

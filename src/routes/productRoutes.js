@@ -1,6 +1,6 @@
 import express from 'express';
 import { syncProducts } from '../controllers/syncController.js';
-import { getProducts, getProductById } from '../controllers/productController.js';
+import { getProducts, getProductById, getProductOfferCounts } from '../controllers/productController.js';
 import { authSync } from '../middleware/authMiddleware.js';
 import { validate } from '../middleware/validateMiddleware.js';
 import { productSyncSchema, productQuerySchema } from '../utils/validationSchemas.js';
@@ -92,6 +92,9 @@ router.post('/sync/products', authSync, validate(productSyncSchema), syncProduct
  *         description: List of products
  */
 router.get('/products', validate(productQuerySchema), getProducts);
+
+// Product counts per offer group (home offer icon badges). Before /products/:id.
+router.get('/products/offer-counts', getProductOfferCounts);
 
 /**
  * @swagger

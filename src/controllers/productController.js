@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import Product from '../models/Product.js';
 import GiftOffer from '../models/GiftOffer.js';
-import { PUBLIC_PRODUCT_FILTER, attachGiftOffers } from '../services/giftOfferService.js';
+import { PUBLIC_PRODUCT_FILTER, attachGiftOffers, getActiveGiftOffers, getOfferCounts } from '../services/giftOfferService.js';
 
 /**
  * Get products with search, category/brand filter, and pagination
@@ -9,7 +9,7 @@ import { PUBLIC_PRODUCT_FILTER, attachGiftOffers } from '../services/giftOfferSe
  */
 export const getProducts = async (req, res) => {
     try {
-        const { q, category, brand, company, sort, onSale, isBestPrice, hasQuantityOffers, giftOffer, page = 1, limit = 10 } = req.query;
+        const { q, category, brand, company, sort, onSale, isBestPrice, hasQuantityOffers, giftOffer, hasGiftOffer, page = 1, limit = 10 } = req.query;
 
         // visible: {$ne: false} keeps legacy docs (no field) visible — ERP flag controls hiding
         const query = { stock: { $gt: 0 }, visible: { $ne: false }, ...PUBLIC_PRODUCT_FILTER };
@@ -53,6 +53,10 @@ export const getProducts = async (req, res) => {
                 ? await GiftOffer.findById(giftOffer).select('products').lean()
                 : null;
             query._id = { $in: offer ? offer.products : [] };
+        } else if (hasGiftOffer === 'true') {
+            // Products in any gift offer running now (home "عروض الهدايا" icon)
+            const offers = await getActiveGiftOffers();
+            query._id = { $in: [...new Set(offers.flatMap(o => o.products))] };
         }
 
         const sortOptions = {
@@ -111,6 +115,19 @@ export const getProductById = async (req, res) => {
         }
 
         res.status(200).json({ success: true, data: await attachGiftOffers(product) });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+/**
+ * How many products are in each offer group, for the badges on the app's
+ * home offer icons.
+ * GET /api/products/offer-counts
+ */
+export const getProductOfferCounts = async (req, res) => {
+    try {
+        res.status(200).json({ success: true, data: await getOfferCounts() });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
